@@ -7,7 +7,7 @@
     "lang": "rust"
   },
   "target": {
-    "path": "src/commonMain/kotlin/io/github/kotlinmania/mime",
+    "path": "src/common/commonMain/kotlin/io/github/kotlinmania/mime",
     "lang": "kotlin"
   },
   "checks": {

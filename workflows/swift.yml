@@ -88,7 +88,7 @@ jobs:
         run: ./gradlew embedSwiftExportForXcode --no-configuration-cache
 
       - name: Run swift test against Kotlin-exported module
-        working-directory: swift-test-harness
+        working-directory: src/swift/swift-test-harness
         run: swift test
 
       - name: Upload Swift Export artifacts
