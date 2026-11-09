@@ -1,21 +1,16 @@
-#if canImport(Testing)
 import Testing
-import Template
+import Mime
 
-@Suite("Template Swift Export Tests")
-struct TemplateExportTests {
-    @Test("Template swift module imported cleanly")
-    func testSwiftModuleLoads() throws {
-        #expect(Bool(true), "Template swift module imported cleanly")
+@Suite("Mime Constants")
+struct MimeConstantTests {
+    @Test("Application JSON constant exposes its media type")
+    func applicationJsonConstant() {
+        let mime = APPLICATION_JSON
+        #expect(mime.type().asStr() == "application")
+        #expect(mime.subtype().asStr() == "json")
+        #expect(mime.asStr() == "application/json")
+        #expect(mime.essenceStr() == "application/json")
+        #expect(mime.toString() == "application/json")
+        #expect(mime.suffix() == nil)
     }
 }
-#elseif canImport(XCTest)
-import XCTest
-import Template
-
-final class TemplateExportTests: XCTestCase {
-    func testSwiftModuleLoads() throws {
-        XCTAssertTrue(true, "Template swift module imported cleanly")
-    }
-}
-#endif
