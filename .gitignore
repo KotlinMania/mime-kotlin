@@ -95,3 +95,9 @@ direct-translation/
 **/.build/
 !**/native/node-*/package-lock.json
 !**/src/js/node-*/**/package-lock.json
+
+# Local developer caches and transient artifacts
+/ast_distance
+/.konan/
+/.gradle-tmp/
+/.gradle-user-home/
