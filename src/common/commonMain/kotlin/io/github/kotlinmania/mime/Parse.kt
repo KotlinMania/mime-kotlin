@@ -1,51 +1,110 @@
 // port-lint: source parse.rs
+@file:OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)
+
 package io.github.kotlinmania.mime
 
-import kotlin.experimental.ExperimentalObjCRefinement
+import io.github.kotlinmania.rustlang.core.result.Result
+import io.github.kotlinmania.rustlang.core.slice.len
+import io.github.kotlinmania.rustlang.core.str.asBytes
+import io.github.kotlinmania.rustlang.core.str.len
 import kotlin.native.HiddenFromObjC
+import io.github.kotlinmania.rustlang.core.error.Error as StdError
 
-@OptIn(ExperimentalObjCRefinement::class)
 @HiddenFromObjC
-sealed class ParseError : Exception {
-    constructor() : super()
-    constructor(message: String) : super(message)
+public sealed class ParseError :
+    Exception(),
+    StdError {
+    public data object MissingSlash : ParseError()
 
-    object MissingSlash : ParseError()
+    public data object MissingEqual : ParseError()
 
-    object MissingEqual : ParseError()
+    public data object MissingQuote : ParseError()
 
-    object MissingQuote : ParseError()
-
-    data class InvalidToken(
-        val pos: Int,
-        val byte: Int,
+    public data class InvalidToken(
+        public val pos: Int,
+        public val byte: Int,
     ) : ParseError()
 
     internal fun s(): String =
         when (this) {
-            is MissingSlash -> "a slash (/) was missing between the type and subtype"
-            is MissingEqual -> "an equals sign (=) was missing between a parameter and its value"
-            is MissingQuote -> "a quote (\") was missing from a parameter value"
+            MissingSlash -> "a slash (/) was missing between the type and subtype"
+            MissingEqual -> "an equals sign (=) was missing between a parameter and its value"
+            MissingQuote -> "a quote (\") was missing from a parameter value"
             is InvalidToken -> "an invalid token was encountered"
         }
 
-    override fun toString(): String =
-        when (this) {
-            is InvalidToken -> "${s()}, ${byte.toString(16).uppercase()} at position $pos"
-            else -> s()
-        }
+    override fun description(): String = this.s()
 
-    /** Minimum Rust is 1.15, Error::description was still required then */
-    fun description(): String = s()
-}
-
-fun parse(s: String): Mime {
-    if (s == "*/*") {
-        return STAR_STAR
+    public fun fmt(f: StringBuilder) {
+        f.append(toString())
     }
 
-    val bytes = s.encodeToByteArray()
-    val len = bytes.size
+    override val message: String get() = toString()
+
+    override fun toString(): String =
+        when (this) {
+            is InvalidToken -> "${this.s()}, ${byte.toString(16).uppercase()} at position $pos"
+            else -> this.s()
+        }
+}
+
+internal fun MimeIter.nextResult(): Result<Mime, String>? {
+    val start = this.pos
+    val bytes = this.source.asBytes()
+    val len = bytes.len()
+    if (start >= len) {
+        return null
+    }
+    // Try parsing the whole remaining slice, until the end
+    return when (val matchVal = parseResult(this.source.substring(start until this.source.len()))) {
+        is Result.Ok -> {
+            this.pos = len
+            Result.Ok(matchVal.value)
+        }
+        is Result.Err -> {
+            when (val err = matchVal.error) {
+                is ParseError.InvalidToken -> {
+                    val pos = err.pos
+                    // The first token is immediately found to be wrong by parse. Skip it
+                    if (pos == 0) {
+                        this.pos += 1
+                        return this.nextResult()
+                    }
+                    val slice = this.source.substring(start until start + pos)
+                    // Try parsing the longest slice (until the first invalid token)
+                    when (val subResult = parseResult(slice)) {
+                        is Result.Ok -> {
+                            this.pos = start + pos + 1
+                            Result.Ok(subResult.value)
+                        }
+                        is Result.Err -> {
+                            if (start + pos < len) {
+                                // Skip this invalid slice,
+                                // try parsing the remaining slice in the next iteration
+                                this.pos = start + pos
+                                Result.Err(slice)
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                }
+                // Do not process any other error condition: the slice is malformed and
+                // no character is found to be invalid: a character is missing
+                else -> null
+            }
+        }
+    }
+}
+
+@HiddenFromObjC
+public fun parseResult(s: String): Result<Mime, ParseError> {
+    if (s == "*/*") {
+        return Result.Ok(STAR_STAR)
+    }
+
+    val bytes = s.asBytes()
+    val len = bytes.len()
     var i = 0
 
     var start: Int
@@ -53,21 +112,18 @@ fun parse(s: String): Mime {
     // toplevel
     while (true) {
         if (i >= len) {
-            // EOF and no toplevel is no Mime
-            throw ParseError.MissingSlash
+            return Result.Err(ParseError.MissingSlash)
         }
-        val c = bytes[i].toInt() and 0xff
+        val c = bytes[i]
         when {
-            isToken(c) -> {
-                i++
-            }
-            c == '/'.code && i > 0 -> {
+            isToken(c) -> i++
+            c == 47u.toUByte() && i > 0 -> {
                 slash = i
                 start = i + 1
                 i++
                 break
             }
-            else -> throw ParseError.InvalidToken(i, c)
+            else -> return Result.Err(ParseError.InvalidToken(pos = i, byte = c.toInt()))
         }
     }
 
@@ -75,89 +131,96 @@ fun parse(s: String): Mime {
     var plus: Int? = null
     while (true) {
         if (i >= len) {
-            return Mime(
-                source = Source.Dynamic(s.lowercase()),
-                slash = slash,
-                plus = plus,
-                params = ParamSource.None,
+            return Result.Ok(
+                Mime(
+                    source = Source.Dynamic(toAsciiLowercase(s)),
+                    slash = slash,
+                    plus = plus,
+                    params = ParamSource.None,
+                ),
             )
         }
-        val c = bytes[i].toInt() and 0xff
+        val c = bytes[i]
         when {
-            c == '+'.code && i > start -> {
+            c == 43u.toUByte() && i > start -> {
                 plus = i
                 i++
             }
-            c == ';'.code && i > start -> {
+            c == 59u.toUByte() && i > start -> {
                 start = i
                 i++
                 break
             }
-            isToken(c) -> {
-                i++
-            }
-            else -> throw ParseError.InvalidToken(i, c)
+            isToken(c) -> i++
+            else -> return Result.Err(ParseError.InvalidToken(pos = i, byte = c.toInt()))
         }
     }
 
     // params
-    val params = paramsFromStr(s, bytes, i, start)
+    val params =
+        when (val tryResult = paramsFromStr(s, bytes, i, start)) {
+            is Result.Ok -> tryResult.value
+            is Result.Err -> return Result.Err(tryResult.error)
+        }
 
     val src =
         when (params) {
-            is ParamSource.Utf8 -> s.lowercase()
-            is ParamSource.Custom -> lowerAsciiWithParams(s, params.semicolon, params.params)
-            is ParamSource.None -> {
+            is ParamSource.Utf8 -> toAsciiLowercase(s)
+            is ParamSource.Custom -> lowerAsciiWithParams(s, params.field0, params.field1)
+            ParamSource.None -> {
                 // Chop off the empty list
-                s.substring(0, start).lowercase()
+                toAsciiLowercase(s.substring(0 until start))
             }
         }
 
-    return Mime(
-        source = Source.Dynamic(src),
-        slash = slash,
-        plus = plus,
-        params = params,
+    return Result.Ok(
+        Mime(
+            source = Source.Dynamic(src),
+            slash = slash,
+            plus = plus,
+            params = params,
+        ),
     )
 }
 
+public fun parse(s: String): Mime =
+    parseResult(s).unwrapOrElse { err -> throw err }
+
 private fun paramsFromStr(
     s: String,
-    bytes: ByteArray,
+    bytes: List<UByte>,
     iterStart: Int,
     initialStart: Int,
-): ParamSource {
+): Result<ParamSource, ParseError> {
     val semicolon = initialStart
     var start = initialStart + 1
     var params: ParamSource = ParamSource.None
     var i = iterStart
-    val len = bytes.size
+    val len = bytes.len()
 
-    paramsLoop@ while (start < s.length) {
+    paramsLoop@ while (start < s.len()) {
         val name: Indexed
 
         // name
         nameLoop@ while (true) {
             if (i >= len) {
-                throw ParseError.MissingEqual
+                return Result.Err(ParseError.MissingEqual)
             }
-            val c = bytes[i].toInt() and 0xff
+            val c = bytes[i]
             when {
-                c == ' '.code && i == start -> {
+                c == 32u.toUByte() && i == start -> {
                     start = i + 1
                     i++
                     continue@paramsLoop
                 }
-                isToken(c) -> {
-                    i++
-                }
-                c == '='.code && i > start -> {
+                isToken(c) -> i++
+                c == 61u.toUByte() && i > start -> {
                     name = Indexed(start, i)
                     start = i + 1
                     i++
                     break@nameLoop
                 }
-                else -> throw ParseError.InvalidToken(i, c)
+                else -> return Result.Err(ParseError.InvalidToken(pos = i, byte = c.toInt()))
             }
         }
 
@@ -167,42 +230,40 @@ private fun paramsFromStr(
 
         valueLoop@ while (true) {
             if (isQuoted) {
-                if (i >= len) throw ParseError.MissingQuote
-                val c = bytes[i].toInt() and 0xff
+                if (i >= len) {
+                    return Result.Err(ParseError.MissingQuote)
+                }
+                val c = bytes[i]
                 when {
-                    c == '"'.code && i > start -> {
+                    c == 34u.toUByte() && i > start -> {
                         value = Indexed(start, i)
                         i++
                         break@valueLoop
                     }
-                    isRestrictedQuotedChar(c) -> {
-                        i++
-                    }
-                    else -> throw ParseError.InvalidToken(i, c)
+                    isRestrictedQuotedChar(c) -> i++
+                    else -> return Result.Err(ParseError.InvalidToken(pos = i, byte = c.toInt()))
                 }
             } else {
                 if (i >= len) {
-                    value = Indexed(start, s.length)
-                    start = s.length
+                    value = Indexed(start, s.len())
+                    start = s.len()
                     break@valueLoop
                 }
-                val c = bytes[i].toInt() and 0xff
+                val c = bytes[i]
                 when {
-                    c == '"'.code && i == start -> {
+                    c == 34u.toUByte() && i == start -> {
                         isQuoted = true
                         start = i + 1
                         i++
                     }
-                    isToken(c) -> {
-                        i++
-                    }
-                    c == ';'.code && i > start -> {
+                    isToken(c) -> i++
+                    c == 59u.toUByte() && i > start -> {
                         value = Indexed(start, i)
                         start = i + 1
                         i++
                         break@valueLoop
                     }
-                    else -> throw ParseError.InvalidToken(i, c)
+                    else -> return Result.Err(ParseError.InvalidToken(pos = i, byte = c.toInt()))
                 }
             }
         }
@@ -211,58 +272,54 @@ private fun paramsFromStr(
             wsLoop@ while (true) {
                 if (i >= len) {
                     // eof
-                    start = s.length
+                    start = s.len()
                     break@wsLoop
                 }
-                val c = bytes[i].toInt() and 0xff
+                val c = bytes[i]
                 when (c) {
-                    ';'.code -> {
+                    59u.toUByte() -> {
                         // next param
                         start = i + 1
                         i++
                         break@wsLoop
                     }
-                    ' '.code -> {
+                    32u.toUByte() -> {
                         // skip whitespace
                         i++
                     }
-                    else -> throw ParseError.InvalidToken(i, c)
+                    else -> return Result.Err(ParseError.InvalidToken(pos = i, byte = c.toInt()))
                 }
             }
         }
 
-        when (val p = params) {
+        when (val current = params) {
             is ParamSource.Utf8 -> {
-                val base = p.semicolon + 2
-                val charset = Indexed(base, "charset".length + base)
-                val utf8 = Indexed(charset.second + 1, charset.second + "utf-8".length + 1)
+                val base = current.value + 2
+                val charset = Indexed(base, "charset".len() + base)
+                val utf8 = Indexed(charset.second + 1, charset.second + "utf-8".len() + 1)
                 params =
                     ParamSource.Custom(
                         semicolon,
-                        mutableListOf(charset to utf8, name to value),
+                        mutableListOf(Pair(charset, utf8), Pair(name, value)),
                     )
             }
             is ParamSource.Custom -> {
-                p.params.add(name to value)
+                current.field1.add(Pair(name, value))
             }
-            is ParamSource.None -> {
+            ParamSource.None -> {
                 if (semicolon + 2 == name.first &&
-                    nameEqStr(CHARSET, s.substring(name.first, name.second))
+                    nameEqStr(CHARSET, s.substring(name.first until name.second))
                 ) {
-                    if (nameEqStr(UTF_8, s.substring(value.first, value.second))) {
+                    if (nameEqStr(UTF_8, s.substring(value.first until value.second))) {
                         params = ParamSource.Utf8(semicolon)
                         continue@paramsLoop
                     }
                 }
-                params =
-                    ParamSource.Custom(
-                        semicolon,
-                        mutableListOf(name to value),
-                    )
+                params = ParamSource.Custom(semicolon, mutableListOf(Pair(name, value)))
             }
         }
     }
-    return params
+    return Result.Ok(params)
 }
 
 private fun lowerAsciiWithParams(
@@ -272,62 +329,33 @@ private fun lowerAsciiWithParams(
 ): String {
     val owned = StringBuilder(s)
     for (k in 0 until semi) {
-        owned[k] = owned[k].lowercaseChar()
+        val ch = owned[k]
+        if (ch in 'A'..'Z') {
+            owned[k] = (ch.code + 0x20).toChar()
+        }
     }
 
     for ((nameIdx, valueIdx) in params) {
         for (k in nameIdx.first until nameIdx.second) {
-            owned[k] = owned[k].lowercaseChar()
+            val ch = owned[k]
+            if (ch in 'A'..'Z') {
+                owned[k] = (ch.code + 0x20).toChar()
+            }
         }
         // Since we just converted this part of the string to lowercase,
-        // we can skip the Name == String unicase check and do a faster
-        // byte-wise comparison instead.
+        // we can skip the case-insensitive check and compare directly.
         if (owned.substring(nameIdx.first, nameIdx.second) == CHARSET.source) {
             for (k in valueIdx.first until valueIdx.second) {
-                owned[k] = owned[k].lowercaseChar()
+                val ch = owned[k]
+                if (ch in 'A'..'Z') {
+                    owned[k] = (ch.code + 0x20).toChar()
+                }
             }
         }
     }
 
     return owned.toString()
 }
-
-// From [RFC6838](http://tools.ietf.org/html/rfc6838#section-4.2):
-//
-// > All registered media types MUST be assigned top-level type and
-// > subtype names.  The combination of these names serves to uniquely
-// > identify the media type, and the subtype name facet (or the absence
-// > of one) identifies the registration tree.  Both top-level type and
-// > subtype names are case-insensitive.
-// >
-// > Type and subtype names MUST conform to the following ABNF:
-// >
-// >     type-name = restricted-name
-// >     subtype-name = restricted-name
-// >
-// >     restricted-name = restricted-name-first *126restricted-name-chars
-// >     restricted-name-first  = ALPHA / DIGIT
-// >     restricted-name-chars  = ALPHA / DIGIT / "!" / "#" /
-// >                              "$" / "&" / "-" / "^" / "_"
-// >     restricted-name-chars =/ "." ; Characters before first dot always
-// >                                  ; specify a facet name
-// >     restricted-name-chars =/ "+" ; Characters after last plus always
-// >                                  ; specify a structured syntax suffix
-
-// However, [HTTP](https://tools.ietf.org/html/rfc7231#section-3.1.1.1):
-//
-// >     media-type = type "/" subtype *( OWS ";" OWS parameter )
-// >     type       = token
-// >     subtype    = token
-// >     parameter  = token "=" ( token / quoted-string )
-//
-// Where token is defined as:
-//
-// >     token = 1*tchar
-// >     tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "." /
-// >        "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA
-//
-// So, clearly, ¯\_(Ä_/¯
 
 internal val TOKEN_MAP: BooleanArray =
     booleanArrayOf(
@@ -589,6 +617,6 @@ internal val TOKEN_MAP: BooleanArray =
         false,
     )
 
-internal fun isToken(c: Int): Boolean = TOKEN_MAP[c]
+internal fun isToken(c: UByte): Boolean = TOKEN_MAP[c.toInt()]
 
-internal fun isRestrictedQuotedChar(c: Int): Boolean = c > 31 && c != 127
+internal fun isRestrictedQuotedChar(c: UByte): Boolean = c > 31u.toUByte() && c != 127u.toUByte()

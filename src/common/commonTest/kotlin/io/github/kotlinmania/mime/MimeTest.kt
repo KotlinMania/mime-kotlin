@@ -1,6 +1,8 @@
-// port-lint: source lib.rs
 package io.github.kotlinmania.mime
 
+import io.github.kotlinmania.rustlang.core.cmp.Ordering
+import io.github.kotlinmania.rustlang.core.result.Result
+import io.github.kotlinmania.rustlang.core.str.asBytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -53,18 +55,12 @@ class MimeTest {
                 UTF_8,
             )
         for (name in all) {
-            assertEquals(name.source.lowercase(), name.source)
+            assertEquals(toAsciiLowercase(name.source), name.source)
         }
     }
 
     @Test
     fun testMimesMacroConsts() {
-        // For every Mime constant, verify:
-        //  - the byte at `slash` is '/'
-        //  - if `plus` is set, the byte at `plus` is '+'; otherwise no '+' present
-        //  - if params is Utf8, the byte at `semicolon` is ';' and the suffix is "; charset=utf-8";
-        //    if params is None, no ';' present
-        //  - the atom() value is the position+1 in the declaration order
         data class Case(
             val mime: Mime,
             val expectedAtom: Int,
@@ -106,25 +102,25 @@ class MimeTest {
             )
         for ((pos, case) in cases.withIndex()) {
             val mime = case.mime
-            val asStr = mime.asStr()
-            assertEquals('/', asStr[mime.slash], "$mime has ${asStr[mime.slash]} at slash position ${mime.slash}")
+            val bytes = mime.asRef().asBytes()
+            assertEquals(47u.toUByte(), bytes[mime.slash])
             val plus = mime.plus
             if (plus != null) {
-                assertEquals('+', asStr[plus], "$mime has ${asStr[plus]} at plus position $plus")
+                assertEquals(43u.toUByte(), bytes[plus])
             } else {
-                assertFalse(asStr.contains('+'), "$mime forgot plus")
+                assertFalse(bytes.contains(43u.toUByte()))
             }
             when (val p = mime.params) {
                 is ParamSource.Utf8 -> {
-                    assertEquals(';', asStr[p.semicolon])
-                    assertEquals("; charset=utf-8", asStr.substring(p.semicolon))
+                    assertEquals(59u.toUByte(), bytes[p.semicolon])
+                    assertEquals("; charset=utf-8", mime.asRef().substring(p.semicolon))
                 }
                 is ParamSource.None -> {
-                    assertFalse(asStr.contains(';'))
+                    assertFalse(bytes.contains(59u.toUByte()))
                 }
                 else -> error("unreachable")
             }
-            assertEquals(pos + 1, mime.atom(), "atom ${mime.atom()} in position ${pos + 1}")
+            assertEquals(pos + 1, mime.atom())
             assertEquals(case.expectedAtom, mime.atom())
         }
     }
@@ -162,6 +158,8 @@ class MimeTest {
         assertEquals("text/plain", mime.toString())
         val mime2 = TEXT_PLAIN_UTF_8
         assertEquals("text/plain; charset=utf-8", mime2.toString())
+        val dbg = buildString { mime.fmtDebug(this) }
+        assertEquals("Mime(text/plain)", dbg)
     }
 
     @Test
@@ -174,7 +172,7 @@ class MimeTest {
         // spaces
         assertEquals(TEXT_PLAIN_UTF_8, fromStr("text/plain; charset=utf-8"))
 
-        // quotes + semi colon
+        // quotes + semicolon
         fromStr("text/plain;charset=\"utf-8\"; foo=bar")
         fromStr("text/plain;charset=\"utf-8\" ; foo=bar")
 
@@ -182,9 +180,11 @@ class MimeTest {
         assertEquals(TEXT_PLAIN, upper)
         assertEquals(TEXT, upper.type())
         assertEquals(PLAIN, upper.subtype())
+        assertEquals(Ordering.Less, APPLICATION_JSON.cmp(TEXT_PLAIN))
 
         val extended = fromStr("TEXT/PLAIN; CHARSET=UTF-8; FOO=BAR")
         assertTrue(extended.equals("text/plain; charset=utf-8; foo=BAR"))
+        assertTrue("text/plain; charset=utf-8; foo=BAR".eq(extended))
         assertEquals("utf-8", extended.getParam("charset").toString())
         assertEquals("BAR", extended.getParam("foo").toString())
 
@@ -195,7 +195,8 @@ class MimeTest {
         assertTrue(fromStr("image/*").equals("image/*"))
         assertTrue(fromStr("text/*; charset=utf-8").equals("text/*; charset=utf-8"))
 
-        // parse errors
+        // parse errors via Result and exception entrypoints
+        assertTrue(Mime.fromStrResult("f o o / bar") is Result.Err)
         assertFailsWith<FromStrError> { fromStr("f o o / bar") }
         assertFailsWith<FromStrError> { fromStr("text\n/plain") }
         assertFailsWith<FromStrError> { fromStr("text\r/plain") }
@@ -252,13 +253,18 @@ class MimeTest {
     fun testNameEq() {
         assertEquals(TEXT, TEXT)
         assertTrue(TEXT.equals("text"))
+        assertTrue("text".eq(TEXT))
         assertTrue(TEXT.equals("TEXT"))
+        assertFalse(IMAGE.equals("İmage"))
+        assertFalse(IMAGE.equals("ımage"))
 
         val param = Name(source = "ABC", insensitive = false)
 
         assertEquals(param, param)
         assertTrue(param.equals("ABC"))
+        assertTrue("ABC".eq(param))
         assertFalse(param.equals("abc"))
+        assertFalse("abc".eq(param))
     }
 
     @Test
@@ -271,25 +277,30 @@ class MimeTest {
     @Test
     fun testParamsSizeHint() {
         val noneParams = TEXT_PLAIN.params()
-        assertEquals(0 to 0, noneParams.sizeHint())
+        assertEquals("Params", noneParams.toString())
+        assertEquals(ParamsSizeHint(0, 0), noneParams.sizeHint())
         assertFalse(noneParams.hasNext())
-        assertEquals(0 to 0, noneParams.sizeHint())
+        assertEquals(ParamsSizeHint(0, 0), noneParams.sizeHint())
 
         val utf8Params = TEXT_PLAIN_UTF_8.params()
-        assertEquals(1 to 1, utf8Params.sizeHint())
+        assertEquals(ParamsSizeHint(1, 1), utf8Params.sizeHint())
         assertTrue(utf8Params.hasNext())
-        assertEquals(1 to 1, utf8Params.sizeHint())
-        utf8Params.next()
-        assertEquals(0 to 0, utf8Params.sizeHint())
+        assertEquals(ParamsSizeHint(1, 1), utf8Params.sizeHint())
+        val entry = utf8Params.next()
+        assertEquals(CHARSET, entry.name)
+        assertEquals(UTF_8, entry.value)
+        assertEquals(CHARSET, entry.first)
+        assertEquals(UTF_8, entry.second)
+        assertEquals(ParamsSizeHint(0, 0), utf8Params.sizeHint())
 
         val customMime = fromStr("text/plain; foo=bar; baz=qux")
         val customParams = customMime.params()
-        assertEquals(2 to 2, customParams.sizeHint())
+        assertEquals(ParamsSizeHint(2, 2), customParams.sizeHint())
         assertTrue(customParams.hasNext())
-        assertEquals(2 to 2, customParams.sizeHint())
+        assertEquals(ParamsSizeHint(2, 2), customParams.sizeHint())
         customParams.next()
-        assertEquals(1 to 1, customParams.sizeHint())
+        assertEquals(ParamsSizeHint(1, 1), customParams.sizeHint())
         customParams.next()
-        assertEquals(0 to 0, customParams.sizeHint())
+        assertEquals(ParamsSizeHint(0, 0), customParams.sizeHint())
     }
 }

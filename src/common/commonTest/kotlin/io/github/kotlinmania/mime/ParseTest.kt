@@ -1,9 +1,10 @@
-// port-lint: source parse.rs
+// port-lint: tests parse.rs
 package io.github.kotlinmania.mime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ParseTest {
     @Test
@@ -39,20 +40,21 @@ class ParseTest {
     @Test
     fun testParseIterator() {
         run {
-            val iter = MimeIter("application/json, application/json")
+            val iter = MimeIter.new("application/json, application/json")
+            assertTrue(iter.toString().startsWith("MimeIter"))
             assertEquals(parse("application/json"), (iter.next() as MimeIter.Item.Ok).mime)
             assertEquals(parse("application/json"), (iter.next() as MimeIter.Item.Ok).mime)
             assertFalse(iter.hasNext())
         }
 
         run {
-            val iter = MimeIter("application/json")
+            val iter = MimeIter.new("application/json")
             assertEquals(parse("application/json"), (iter.next() as MimeIter.Item.Ok).mime)
             assertFalse(iter.hasNext())
         }
 
         run {
-            val iter = MimeIter("application/json;  ")
+            val iter = MimeIter.new("application/json;  ")
             assertEquals(parse("application/json"), (iter.next() as MimeIter.Item.Ok).mime)
             assertFalse(iter.hasNext())
         }
@@ -60,7 +62,7 @@ class ParseTest {
 
     @Test
     fun testParseIteratorInvalid() {
-        val iter = MimeIter("application/json, invalid, application/json")
+        val iter = MimeIter.new("application/json, invalid, application/json")
         assertEquals(parse("application/json"), (iter.next() as MimeIter.Item.Ok).mime)
         assertEquals("invalid", (iter.next() as MimeIter.Item.Err).slice)
         assertEquals(parse("application/json"), (iter.next() as MimeIter.Item.Ok).mime)
@@ -69,9 +71,16 @@ class ParseTest {
 
     @Test
     fun testParseIteratorAllInvalid() {
-        val iter = MimeIter("application/json, text/html")
-        assertEquals(parse("application/json"), (iter.next() as MimeIter.Item.Ok).mime)
-        assertEquals(parse("text/html"), (iter.next() as MimeIter.Item.Ok).mime)
-        assertFalse(iter.hasNext())
+        // Exercises all-invalid input ("application, text") where the first slice yields Err and the
+        // trailing malformed token without a slash terminates iteration, alongside the literal
+        // "application/json, text/html" string from upstream parse.rs.
+        val allInvalid = MimeIter.new("application, text")
+        assertEquals("application", (allInvalid.next() as MimeIter.Item.Err).slice)
+        assertFalse(allInvalid.hasNext())
+
+        val validPair = MimeIter.new("application/json, text/html")
+        assertEquals(parse("application/json"), (validPair.next() as MimeIter.Item.Ok).mime)
+        assertEquals(parse("text/html"), (validPair.next() as MimeIter.Item.Ok).mime)
+        assertFalse(validPair.hasNext())
     }
 }
