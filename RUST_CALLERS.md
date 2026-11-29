@@ -16,19 +16,26 @@ For every Rust crate this repo owns (under `tmp/`), this file lists every **cros
 
 | package | module | inbound use sites | distinct caller crates | distinct caller repos | codex sites |
 |---|---|---:|---:|---:|---:|
-| `mime` | `mime` | 3 | 3 | 3 | 0 |
+| `mime` | `mime` | 7 | 4 | 4 | 0 |
 
 ## `mime`
 
-### Inbound symbols (2 distinct, 3 total `use` sites)
+### Inbound symbols (3 distinct, 7 total `use` sites)
 
 Sorted by codex demand, then total demand. The first symbols are the priority queue for porting `mime`.
 
-#### `mime::Mime` — 2 site(s) (0 codex, 2 other, 2 caller crates)
+#### `mime::Mime` — 5 site(s) (0 codex, 5 other, 3 caller crates)
 
 - `mime-guess-kotlin/mime_guess` `src/lib.rs:24` — `pub_use mime::Mime`
 - `reqwest-kotlin/reqwest` `src/async_impl/response.rs:25` — `use mime::Mime`
+- `tower-http-kotlin/tower-http` `src/services/fs/serve_file.rs:5` — `use mime::Mime`
+- `tower-http-kotlin/tower-http` `src/services/fs/serve_file.rs:160` — `use mime::Mime`
+- `tower-http-kotlin/tower-http` `src/validate_request.rs:54` — `use mime::Mime`
 
 #### `mime::APPLICATION_WWW_FORM_URLENCODED` — 1 site(s) (0 codex, 1 other, 1 caller crates)
 
 - `axum-kotlin/axum` `src/form.rs:140` — `use mime::APPLICATION_WWW_FORM_URLENCODED`
+
+#### `mime::MimeIter` — 1 site(s) (0 codex, 1 other, 1 caller crates)
+
+- `tower-http-kotlin/tower-http` `src/validate_request.rs:54` — `use mime::MimeIter`
